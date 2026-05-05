@@ -21,6 +21,8 @@ const resources = {
             attendancePeriod: "Attendance Period",
             to: "to",
             messageSent: "Message Sent",
+            messageTemplate:
+            "Dear Parent, your ward {{name}} (Roll No: {{roll}}) has attendance {{attendance}}%. Please maintain required attendance.",
             downloadAckReceipt: "📥 Download Acknowledgment Receipt",
             statusSent: "Sent",
             statusPending: "Pending",
@@ -52,6 +54,8 @@ const resources = {
             attendancePeriod: "హాజరు కాలం",
             to: "నుండి",
             messageSent: "పంపిన సందేశం",
+            messageTemplate:
+            "ప్రియమైన తల్లిదండ్రులకు, మీ వార్డు {{name}} (రోల్ నంబర్: {{roll}}) హాజరు {{attendance}}% మాత్రమే ఉంది. దయచేసి అవసరమైన హాజరు కొనసాగించండి.",
             downloadAckReceipt: "📥 అంగీకార రశీదు డౌన్‌లోడ్ చేయండి",
             statusSent: "పంపబడింది",
             statusPending: "పెండింగ్",
@@ -83,6 +87,8 @@ const resources = {
             attendancePeriod: "उपस्थिति अवधि",
             to: "से",
             messageSent: "भेजा गया संदेश",
+            messageTemplate:
+            "प्रिय अभिभावक, आपके बच्चे {{name}} (रोल नंबर: {{roll}}) की उपस्थिति {{attendance}}% है। कृपया आवश्यक उपस्थिति बनाए रखें।",
             downloadAckReceipt: "📥 प्राप्ति रसीद डाउनलोड करें",
             statusSent: "भेजा गया",
             statusPending: "लंबित",
@@ -114,6 +120,8 @@ const resources = {
             attendancePeriod: "வருகை காலம்",
             to: "முதல்",
             messageSent: "அனுப்பிய செய்தி",
+            messageTemplate:
+            "அன்புள்ள பெற்றோருக்கு, உங்கள் குழந்தை {{name}} (ரோல் எண்: {{roll}}) வருகை {{attendance}}% மட்டுமே உள்ளது. தயவுசெய்து தேவையான வருகையை பராமரிக்கவும்.",
             downloadAckReceipt: "📥 ஒப்புதல் ரசீதை பதிவிறக்கவும்",
             statusSent: "அனுப்பப்பட்டது",
             statusPending: "நிலுவையில்",
@@ -127,8 +135,12 @@ const resources = {
         },
     },
 };
-
-
+export const speechLangMap = {
+    en: "en-IN",
+    te: "te-IN",
+    hi: "hi-IN",
+    ta: "ta-IN",
+};
 i18n.use(initReactI18next).init({
     resources,
     lng: "te",

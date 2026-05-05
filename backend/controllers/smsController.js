@@ -3,6 +3,7 @@ import twilio from "twilio";
 import xlsx from "xlsx";
 import dotenv from "dotenv";
 import crypto from "crypto";
+import fs from "fs";
 
 dotenv.config();
 
@@ -159,6 +160,7 @@ export const sendBulkSms = async (req, res) => {
 
         if (req.file) {
             const workbook = xlsx.readFile(req.file.path);
+            fs.unlinkSync(req.file.path);
             const sheet = workbook.Sheets[workbook.SheetNames[0]];
             const sheetData = xlsx.utils.sheet_to_json(sheet);
             console.log(`📊 Total rows in Excel: ${sheetData.length}`);
@@ -218,22 +220,22 @@ export const sendBulkSms = async (req, res) => {
 
         for (let row of studentsData) {
             const r = normalizeRow(row);
-
-const rollNo = r.rollno || row.ROLL_NO;
-const name = r.name || row.NAME;
-
-const phone =
-    r.parentmobilenumber ||
-    r.phonenumber ||
-    r.phone_number ||
-    row.PHONE_NUMBER;
-
-const attendance = Number(r.attendance || row.ATTENDANCE || 0);
-            
-            const studentYear = row["Year"] || row.YEAR || year;
-            const studentSection = row["Section"] || row.SECTION || section;
+            console.log(r);
+            const rollNo = r.rollno || row.ROLL_NO;
+            const name = r.name || row.NAME;
+            if (!rollNo || !name) {
+                skippedRecords.push({ name, phone, reason: "Missing required fields" });
+                continue;
+            }
+            const phone =
+                r.parentmobilenumber ||
+                r.phonenumber ||
+                r.phone_number ||
+                row.PHONE_NUMBER;
+            const attendance = Number(r.attendance || r["attendance%"] || row.ATTENDANCE || 0);
+            const studentYear = row["Year"] || row.YEAR || r.Year ||  year;
+            const studentSection = row["Section"] || row.SECTION || r.Section || section;
             const formattedPhone = formatPhoneNumber(phone);
-
             if (threshold !== null && attendance >= threshold) {
                 skippedRecords.push({ name, phone, reason: `Attendance >= ${threshold}%` });
                 continue;
@@ -253,26 +255,41 @@ const attendance = Number(r.attendance || row.ATTENDANCE || 0);
             let studentId;
             if (studentRes.rows.length > 0) {
                 studentId = studentRes.rows[0].ID;
+                // UPDATE existing student with latest Excel data
+                await connection.execute(
+                    `UPDATE STUDENTS 
+                    SET YEAR = :year, SECTION = :section,ATTENDANCE = :attendance, PHONE_NUMBER = :phone
+                    WHERE ID = :id`,
+                    {
+                        year: studentYear,
+                        section: studentSection,
+                        attendance: attendance,
+                        phone: formattedPhone,
+                        id: studentId
+                    }
+                );
             } else {
                 try{
-                const insertStudent = await connection.execute(
-                    `INSERT INTO STUDENTS (
-                        ROLL_NO, NAME, PHONE_NUMBER, DEPARTMENT, YEAR, SECTION, ACADEMIC_YEAR
-                    ) VALUES (
-                        :roll_no, :name, :phone_number, :dept, :year, :section, :acad_year
-                    ) RETURNING ID INTO :student_id`,
-                    {
-                        roll_no: rollNo,
-                        name,
-                        phone_number: formattedPhone,
-                        dept: department,
-                        year,
-                        section,
-                        acad_year: academicYear,
-                        student_id: { dir: oracledb.BIND_OUT, type: oracledb.NUMBER },
-                    },
-                     { autoCommit: true }
-                );
+                    const insertStudent = await connection.execute(
+                            `INSERT INTO STUDENTS (
+                                ROLL_NO, NAME, PHONE_NUMBER, DEPARTMENT, ATTENDANCE, YEAR, SECTION, ACADEMIC_YEAR
+                            ) VALUES (
+                                :roll_no, :name, :phone_number, :dept, :attendance, :year, :section, :acad_year
+                            ) RETURNING ID INTO :student_id`,
+                            {
+                                roll_no: rollNo,
+                                name,
+                                phone_number: formattedPhone,
+                                dept: department,
+                                attendance: attendance,
+                                year: studentYear,
+                                section: studentSection,
+                                acad_year: academicYear,
+                                student_id: { dir: oracledb.BIND_OUT, type: oracledb.NUMBER },
+                            },
+                            { autoCommit: true }
+                        );
+                    
                 studentId = insertStudent.outBinds.student_id[0];
                 }catch (err) {
 
@@ -284,9 +301,7 @@ const attendance = Number(r.attendance || row.ATTENDANCE || 0);
                             { roll_no: rollNo },
                             { outFormat: oracledb.OUT_FORMAT_OBJECT }
                         );
-
-                        studentId = existing.rows[0].ID;
-
+                        studentId = existing.rows[0].ID; 
                     } else {
                         throw err;
                     }
@@ -305,11 +320,11 @@ const attendance = Number(r.attendance || row.ATTENDANCE || 0);
                 .replace(/\$\{fromDate\}/g, fromDate)
                 .replace(/\$\{toDate\}/g, toDate)
                 .trim();
-
+            
             // INSERT INTO SMS TABLE
             const smsRes = await connection.execute(
-                `INSERT INTO SMS (STUDENT_ID, UPLOAD_ID, MESSAGE, ATTENDANCE, STATUS)
-                 VALUES (:student_id, :upload_id, :msg, :att, 'pending')
+                `INSERT INTO SMS (STUDENT_ID, UPLOAD_ID, MESSAGE, ATTENDANCE, STATUS, CREATED_AT)
+                 VALUES (:student_id, :upload_id, :msg, :att, 'pending', CURRENT_TIMESTAMP)
                  RETURNING ID INTO :sms_id`,
                 {
                     student_id: studentId,
@@ -321,22 +336,14 @@ const attendance = Number(r.attendance || row.ATTENDANCE || 0);
                  { autoCommit: true }
             );
             const smsId = smsRes.outBinds.sms_id[0];
-
             const token = crypto.randomBytes(24).toString("hex");
-
             const ackLink = `${process.env.FRONTEND_URL}/ack/${token}`;
-            await connection.execute(
-                `INSERT INTO ACKNOWLEDGEMENT (SMS_ID, STUDENT_ID, ACK_LINK, ACK_TOKEN)
-                 VALUES (:sms_id, :student_id, :ack_link, :ack_token)`,
-                { sms_id: smsId, student_id: studentId, ack_link: ackLink, ack_token: token},
-                    { autoCommit: true }
-            );
-
             // SEND SMS VIA TWILIO
             try {
                 await client.messages.create({
                     body: `${message}\n\nPlease acknowledge: ${ackLink}`,
                     to: formattedPhone,
+                    from: twilioPhone,
                 });
 
                 await connection.execute(
@@ -355,6 +362,12 @@ const attendance = Number(r.attendance || row.ATTENDANCE || 0);
                 );
                 skippedRecords.push({ name, phone: formattedPhone, reason: twilioErr.message });
             }
+            await connection.execute(
+                `INSERT INTO ACKNOWLEDGEMENT (SMS_ID, STUDENT_ID, ACK_LINK, ACK_TOKEN)
+                 VALUES (:sms_id, :student_id, :ack_link, :ack_token)`,
+                { sms_id: smsId, student_id: studentId, ack_link: ackLink, ack_token: token},
+                    { autoCommit: true }
+            );
         }
         res.json({
             success: true,
@@ -388,18 +401,14 @@ const attendance = Number(r.attendance || row.ATTENDANCE || 0);
 // ===================================================================
 export const getSmsResults = async (req, res) => {
     let connection;
-
     try {
         console.log("🔍 Entered getSmsResults API (Oracle)");
 
         const userRole = req.user.role;
         console.log("📝 User role:", userRole);
-
         connection = await getConnection();
-
-        // -----------------------------
+        const { academicYear } = req.query;
         // BASE QUERY
-        // -----------------------------
         let query = `
             SELECT 
                 s.ID AS SMS_ID,
@@ -429,36 +438,36 @@ export const getSmsResults = async (req, res) => {
             LEFT JOIN ACKNOWLEDGEMENT a ON s.ID = a.SMS_ID
         `;
 
-        // -----------------------------
         // ROLE-BASED FILTER
-        // -----------------------------
         const binds = {};
+        let conditions = [];
+
+        if (academicYear) {
+            conditions.push("st.ACADEMIC_YEAR = :academicYear");
+            binds.academicYear = academicYear;
+        }
 
         if (userRole && userRole.toLowerCase().startsWith("hod-")) {
             const dept = userRole.replace("hod-", "").toUpperCase();
-            query += ` WHERE UPPER(st.DEPARTMENT) = :dept`;
+            conditions.push("UPPER(st.DEPARTMENT) = :dept");
             binds.dept = dept;
-
             console.log("📂 HOD Filter applied → Department:", dept);
         } else {
             console.log("📂 No department filter (Admin/Operator)");
         }
+        if (conditions.length > 0) {
+            query += " WHERE " + conditions.join(" AND ");
+        }
 
-        // -----------------------------
         // ORDER BY
-        // -----------------------------
         query += ` ORDER BY s.CREATED_AT DESC`;
 
-        // -----------------------------
         // EXECUTE QUERY (FIXED)
-        // -----------------------------
         const result = await connection.execute(query, binds, {
             outFormat: oracledb.OUT_FORMAT_OBJECT,
         });
 
-        // -----------------------------
         // CLEAN RESPONSE MAPPING
-        // -----------------------------
         const sms = result.rows.map((row) => ({
             id: row.SMS_ID,
             studentId: row.STUDENT_ID,
@@ -497,69 +506,59 @@ export const getSmsResults = async (req, res) => {
     }
 };
 
-// ===================================================================
-// ✅ ACKNOWLEDGE SMS (Fixed)
-// ===================================================================
 
+// ✅ ACKNOWLEDGE SMS (Fixed)
 export const acknowledgeSms = async (req, res) => {
     let connection;
+
     try {
         connection = await getConnection();
+
         const smsId = req.params.smsId;
 
-        console.log("🚀 Acknowledge SMS called with params:", req.params);
+        console.log("➡️ ACK from dashboard for SMS:", smsId);
 
-        // 1️⃣ Get student ID from SMS
-        const studentRes = await connection.execute(
-            `SELECT STUDENT_ID FROM SMS WHERE ID = :sms_id`,
-            { sms_id: smsId }
-        );
-        Iconsole.log("studentRes:", studentRes.rows);
-
-        if (studentRes.rows.length === 0) {
-            return res.status(404).json({ success: false, message: "SMS record not found." });
-        }
-
-        const studentId = studentRes.rows[0].ID;
-        if (!studentId) {
-            return res.status(400).json({ message: "Invalid student ID" });
-        }
-        // 2️⃣ MERGE to update existing or insert new acknowledgment
+        // 1️⃣ Get student ID
         const result = await connection.execute(
-            `MERGE INTO ACKNOWLEDGEMENT a
-       USING (SELECT :sms_id AS sms_id, :student_id AS student_id FROM dual) b
-       ON (a.SMS_ID = b.sms_id)
-       WHEN MATCHED THEN
-         UPDATE SET ACK_STATUS='acknowledged', ACK_TIME=CURRENT_TIMESTAMP
-       WHEN NOT MATCHED THEN
-         INSERT (SMS_ID, STUDENT_ID, ACK_STATUS, ACK_TIME)
-         VALUES (b.sms_id, b.student_id, 'acknowledged', CURRENT_TIMESTAMP)`,
-            { sms_id: smsId, student_id: studentId },
-           
+            `SELECT STUDENT_ID FROM SMS WHERE ID = :id`,
+            { id: smsId },
+            { outFormat: oracledb.OUT_FORMAT_OBJECT }
         );
 
+        if (!result.rows.length) {
+            return res.status(404).json({ message: "SMS not found" });
+        }
+
+        const studentId = result.rows[0].STUDENT_ID;
+
+        // 2️⃣ Update ACK (no MERGE needed)
         await connection.execute(
-            `UPDATE SMS SET SEEN = 1 WHERE ID = :sms_id`,
-            { sms_id: smsId },
-               
+            `UPDATE ACKNOWLEDGEMENT
+             SET ACK_STATUS = 'acknowledged',
+                 ACK_TIME = CURRENT_TIMESTAMP
+             WHERE SMS_ID = :smsId`,
+            { smsId }
         );
-        await connection.commit();
-        console.log("✅ Student ID for SMS:", studentId);
-        console.log("✅ MERGE result:", result);
-        console.log("📝 Acknowledgment MERGE executed");
 
-        res.json({ success: true, message: "Acknowledgment recorded!" });
+        // 3️⃣ Update SMS
+        await connection.execute(
+            `UPDATE SMS SET SEEN = 1 WHERE ID = :smsId`,
+            { smsId }
+        );
+
+        await connection.commit();
+
+        res.json({ success: true, message: "Acknowledged successfully" });
+
     } catch (err) {
-        console.error("❌ Error acknowledging SMS:", err);
+        console.error("❌ ACK ERROR:", err);
         res.status(500).json({ error: err.message });
     } finally {
         if (connection) await connection.close();
     }
 };
 
-// ===================================================================
 // ✅ FETCH SINGLE SMS BY ID
-// ===================================================================
 export const getSmsById = async (req, res) => {
     // GET /api/sms/record/:smsId
     let connection;
@@ -616,7 +615,6 @@ export const getSmsById = async (req, res) => {
     }
 };
 
-
 // Save edited template
 export const saveEditedTemplate = async (req, res) => {
     let connection;
@@ -626,9 +624,7 @@ export const saveEditedTemplate = async (req, res) => {
         if (!originalTemplateId || !templateName || !templateText) {
             return res.status(400).json({ error: "All fields are required" });
         }
-
         connection = await getConnection();
-
         const result = await connection.execute(
             `INSERT INTO EDITED_TEMPLATES (ORIGINAL_TEMPLATE_ID, TEMPLATE_NAME, TEMPLATE_TEXT, CREATED_BY)
              VALUES (:original_id, :name, :text, :created_by)
@@ -642,11 +638,185 @@ export const saveEditedTemplate = async (req, res) => {
             },
     
         );
-
         const newTemplateId = result.outBinds.new_id[0];
         res.json({ success: true, newTemplateId });
     } catch (err) {
         console.error("❌ saveEditedTemplate error:", err);
+        res.status(500).json({ error: err.message });
+    } finally {
+        if (connection) await connection.close();
+    }
+};
+
+//Resend failed messages in bulk (max 20 at a time)
+export const bulkResendFailed = async (req, res) => {
+    let connection;
+
+    try {
+        connection = await getConnection();
+
+        const { academicYear, department, section } = req.body;
+
+        let query = `
+            SELECT s.ID, s.MESSAGE, s.STUDENT_ID, s.RETRY_COUNT
+            FROM SMS s
+            JOIN STUDENTS st ON s.STUDENT_ID = st.ID
+            WHERE s.SMS_SENT = 0 AND s.RETRY_COUNT < 3
+        `;
+
+        let params = {};
+
+        if (academicYear) {
+            query += ` AND st.ACADEMIC_YEAR = :academicYear`;
+            params.academicYear = academicYear;
+        }
+
+        if (department) {
+            query += ` AND UPPER(st.DEPARTMENT) = UPPER(:department)`;
+            params.department = department;
+        }
+
+        if (section) {
+            query += ` AND UPPER(st.SECTION) = UPPER(:section)`;
+            params.section = section;
+        }
+
+        query += ` FETCH FIRST 20 ROWS ONLY`;
+
+        const result = await connection.execute(query, params, {
+            outFormat: oracledb.OUT_FORMAT_OBJECT,
+        });
+
+        const failedList = result.rows;
+        const total = failedList.length;
+
+        if (total === 0) {
+            return res.json({
+                success: false,
+                message: "No failed messages to resend",
+                total: 0,
+                success: 0,
+                failed: 0,
+            });
+        }
+
+        let success = 0;
+        let failed = 0;
+
+        for (const sms of failedList) {
+            try {
+                console.log("➡️ Processing SMS ID:", sms.ID);
+
+                // ✅ Get student phone
+                const student = await connection.execute(
+                    `SELECT PHONE_NUMBER FROM STUDENTS WHERE ID = :id`,
+                    { id: sms.STUDENT_ID },
+                    { outFormat: oracledb.OUT_FORMAT_OBJECT }
+                );
+
+                if (!student.rows.length) {
+                    throw new Error("Student not found");
+                }
+
+                const rawPhone = student.rows[0].PHONE_NUMBER;
+
+                if (!rawPhone) {
+                    throw new Error("Phone not found");
+                }
+
+                const formattedPhone = formatPhoneNumber(rawPhone);
+
+                if (!formattedPhone) {
+                    throw new Error("Invalid phone format");
+                }
+
+                // ✅ Generate NEW ACK token every resend
+                const token = crypto.randomBytes(24).toString("hex");
+                const ackLink = `${process.env.FRONTEND_URL}/ack/${token}`;
+
+                // ✅ Upsert ACK record (MERGE)
+               await connection.execute(
+                    `MERGE INTO ACKNOWLEDGEMENT a
+                    USING (SELECT :sms_id AS sms_id FROM dual) b
+                    ON (a.SMS_ID = b.sms_id)
+                    WHEN MATCHED THEN
+                    UPDATE SET 
+                        ACK_LINK = :ack_link,
+                        ACK_TOKEN = :token,
+                        ACK_STATUS = 'pending',       -- 🔥 RESET
+                        ACK_TIME = NULL               -- 🔥 CLEAR
+                    WHEN NOT MATCHED THEN
+                    INSERT (ID, SMS_ID, STUDENT_ID, ACK_LINK, ACK_TOKEN, ACK_STATUS)
+                    VALUES (test_user.ACK_SEQ.NEXTVAL, :sms_id, :student_id, :ack_link, :token, 'pending')`,
+                    {
+                        sms_id: sms.ID,
+                        student_id: sms.STUDENT_ID,
+                        ack_link: ackLink,
+                        token: token
+                    }
+                );
+
+                // ✅ Send SMS with new ACK link
+                const response = await client.messages.create({
+                    body: `${sms.MESSAGE}\n\nPlease acknowledge: ${ackLink}`,
+                    to: formattedPhone,
+                    from: process.env.TWILIO_PHONE_NUMBER,
+                });
+
+                console.log("✅ Twilio SID:", response.sid);
+
+                // ✅ Update success
+                await connection.execute(
+                    `UPDATE SMS 
+                    SET SMS_SENT = 1,
+                        STATUS = 'sent',
+                        SEEN = 0,                 -- 🔥 RESET
+                        RETRY_COUNT = RETRY_COUNT + 1,
+                        LAST_RETRY_AT = CURRENT_TIMESTAMP
+                    WHERE ID = :id`,
+                    { id: sms.ID }
+                );
+
+                success++;
+
+            } catch (err) {
+                console.error("❌ Resend failed:", sms.ID, err.message);
+
+                const safeError = (err.message || "Unknown error").substring(0, 400);
+
+                // ✅ Safe DB update (won’t crash API)
+                try {
+                    await connection.execute(
+                        `UPDATE SMS 
+                         SET RETRY_COUNT = RETRY_COUNT + 1,
+                             LAST_RETRY_AT = CURRENT_TIMESTAMP,
+                             ERROR_MESSAGE = :error
+                         WHERE ID = :id`,
+                        {
+                            id: sms.ID,
+                            error: safeError
+                        }
+                    );
+                } catch (dbErr) {
+                    console.error("🔥 DB UPDATE FAILED:", dbErr.message);
+                }
+
+                failed++;
+            }
+        }
+
+        await connection.commit();
+
+        res.json({
+            success: failed === 0,
+            message: failed > 0 ? "Some messages failed" : "All messages sent",
+            total,
+            success,
+            failed,
+        });
+
+    } catch (err) {
+        console.error("🔥 BULK RESEND ERROR:", err);
         res.status(500).json({ error: err.message });
     } finally {
         if (connection) await connection.close();

@@ -107,10 +107,10 @@ const Student_Attendance_Display = ({ refresh, phone }) => {
                             }}
                         >
                             <option value="">{isMobile ? "All Years" : "All"}</option>
-                            <option value="I">I</option>
-                            <option value="II">II</option>
-                            <option value="III">III</option>
-                            <option value="IV">IV</option>
+                            <option value="1">1</option>
+                            <option value="2">2</option>
+                            <option value="3">3</option>
+                            <option value="4">4</option>
                         </select>
                         {!isMobile && <span style={{ fontWeight: 500 }}>Year</span>}
                     </label>

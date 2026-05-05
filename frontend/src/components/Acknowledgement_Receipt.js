@@ -1,9 +1,21 @@
-import React, { useRef } from "react";
+import { useEffect, useRef } from "react";
+import axios from "axios";
 import PRINCIPAL_SIGN from "../assets/principal_signature.jpeg";
 import HOD_SIGN from "../assets/hod_signature.jpeg";
 
 const Acknowledgement_Receipt = ({ sms, onClose }) => {
     const receiptRef = useRef();
+    useEffect(() => {
+    if (!sms?.id) return;
+
+    axios.put(`http://localhost:5000/api/sms/ack/${sms.id}`)
+        .then(() => {
+            console.log("✅ ACK success");
+        })
+        .catch((err) => {
+            console.error("❌ ACK failed:", err);
+        });
+}, [sms]);
 
     const handleDownload = () => {
         const printContent = receiptRef.current;

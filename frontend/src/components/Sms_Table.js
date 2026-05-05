@@ -37,20 +37,26 @@ const Sms_Table = ({ refresh }) => {
             console.log("Data:", res.data);
             // Map Oracle fields to frontend-friendly keys
             const mapped = res.data.map(sms => ({
-                rollNo: sms.ROLL_NO || sms.rollNo || "N/A",
-                name: sms.NAME || sms.name || "N/A",
-                phoneNumber: sms.PHONE_NUMBER || sms.phoneNumber || "N/A",
-                year: sms.YEAR || sms.year || "N/A",
-                section: sms.SECTION || sms.section || "N/A",
-                department: sms.department,
-                academicYear: sms.academicYear,
-                attendance: sms.ATTENDANCE || sms.attendance || "N/A",
-                status: sms.STATUS || sms.status || "N/A",
-                sentAt: sms.SENT_AT || sms.sentAt || "N/A",
-                createdAt: sms.CREATED_AT || sms.createdAt || "N/A",
-                seen: sms.SEEN || sms.seen || false,
-            }));
+    id: sms.id,   // 🔥 VERY IMPORTANT
 
+    rollNo: sms.rollNo || "N/A",
+    name: sms.name || "N/A",
+    phoneNumber: sms.phoneNumber || "N/A",
+
+    year: sms.year || "N/A",
+    section: sms.section || "N/A",
+    department: sms.department || "N/A",
+    academicYear: sms.academicYear || "N/A",
+
+    attendance: sms.attendance || "N/A",
+
+    status: sms.status || "N/A",
+
+    smsSent: sms.smsSent,        // 🔥 ADD THIS
+    ackStatus: sms.ackStatus,    // 🔥 ADD THIS
+
+    createdAt: sms.createdAt || "N/A",
+}));
             console.log("✅ Mapped Data Sample:", mapped.slice(0, 3));
 
             setSmsRecords(mapped);
@@ -65,6 +71,23 @@ const Sms_Table = ({ refresh }) => {
         fetchSms();
     }, [refresh]);
 
+    const academicYears = [
+            ...new Set(
+                smsRecords
+                    .map(r => r.academicYear)
+                    .filter(Boolean) // remove null/undefined
+            )
+        ];
+    const handleBulkResend = async () => {
+        const res = await axios.post("http://localhost:5000/api/sms/resend-failed", {
+            academicYear: filterAcademicYear,
+            department: filterDepartment,
+            section: filterSection,
+        });
+
+        alert(`Success: ${res.data.success}, Failed: ${res.data.failed}`);
+        fetchSms();
+    };
     // Filtered records
     const filteredRecords = smsRecords.filter((sms) => {
         const yearMatch = filterYear ? sms.year.toString() === filterYear : true;
@@ -73,7 +96,7 @@ const Sms_Table = ({ refresh }) => {
             ? sms.rollNo?.toLowerCase().includes(filterRollNo.toLowerCase())
             : true;
         const academicYearMatch = filterAcademicYear
-            ? sms.academicYear?.toString() === filterAcademicYear
+            ? String(sms.academicYear || "").trim() === String(filterAcademicYear).trim()
             : true;
         const departmentMatch =
             loginRole === "operator" && filterDepartment
@@ -84,7 +107,7 @@ const Sms_Table = ({ refresh }) => {
         else if (filterAttendance === "medium")
             attendanceMatch = sms.attendance >= 50 && sms.attendance <= 75;
         else if (filterAttendance === "high") attendanceMatch = sms.attendance > 75;
-
+        
         return (
             yearMatch &&
             sectionMatch &&
@@ -118,7 +141,7 @@ const Sms_Table = ({ refresh }) => {
             Department: sms.department,
             Status: sms.status,
             "Sent At": sms.createdAt ? new Date(sms.createdAt).toLocaleString() : "N/A",
-            Acknowledged: sms.seen ? "Yes" : "No",
+            "Acknowledged": sms.ackStatus === "acknowledged" ? "Yes" : "No",
         }));
 
         const worksheet = XLSX.utils.json_to_sheet(worksheetData);
@@ -237,11 +260,8 @@ const Sms_Table = ({ refresh }) => {
                             }}
                         >
                             <option value="">{isMobile ? "All Academic Years" : "All"}</option>
-                            {Array.from(
-                                { length: new Date().getFullYear() - 2021 },
-                                (_, i) => 2022 + i
-                            ).map((year) => (
-                                <option key={year} value={year.toString()}>
+                            {academicYears.map((year) => (
+                                <option key={year} value={year}>
                                     {year}
                                 </option>
                             ))}
@@ -387,6 +407,21 @@ const Sms_Table = ({ refresh }) => {
                 >
                     🧹 Clear Filters
                 </button>
+                {loginRole === "operator" && (
+                    <button onClick={handleBulkResend}
+                    style={{
+                            padding: "8px 16px",
+                            borderRadius: "6px",
+                            border: "none",
+                            background: "#DC2626",
+                            color: "#fff",
+                            fontWeight: "600",
+                            cursor: "pointer",
+                            width: isMobile ? "100%" : "auto",
+                        }}>
+                        🔁 Resend Failed
+                    </button>
+                )}
             </div>
 
             {loading ? (
@@ -459,7 +494,7 @@ const Sms_Table = ({ refresh }) => {
                                 ) : (
                                     filteredRecords.map((sms, i) => (
                                         <tr
-                                            key={sms._id || i}
+                                            key={sms.id || i}
                                             style={{
                                                 background: i % 2 === 0 ? "#F9FAFB" : "#FFFFFF",
                                                 cursor: "pointer",
@@ -485,21 +520,25 @@ const Sms_Table = ({ refresh }) => {
                                             )}
                                             <td style={{ padding: "12px" }}>{sms.attendance || "N/A"}%</td>
                                             <td
-                                                style={{
-                                                    padding: "12px",
-                                                    color: (sms.status === "sent" || sms.status === "delivered") ? "#16A34A" : "#DC2626",
-                                                    fontWeight: "600",
-                                                }}
-                                            >
-                                                {sms.status?.toUpperCase?.()}
-                                            </td>
+    style={{
+        padding: "12px",
+        color: ["sent", "delivered"].includes(
+            (sms.status === "resent" ? "sent" : sms.status)?.toLowerCase()
+        )
+            ? "#16A34A"
+            : "#DC2626",
+        fontWeight: "600",
+    }}
+>
+    {(sms.status === "resent" ? "sent" : sms.status)?.toUpperCase()}
+</td>
                                             <td style={{ padding: "12px" }}>
                                                 {sms.createdAt
                                                     ? new Date(sms.createdAt).toLocaleString()
                                                     : "N/A"}
                                             </td>
                                             <td style={{ padding: "12px" }}>
-                                                {sms.seen ? "✅" : "❌"}
+                                                {sms.ackStatus === "acknowledged" ? "✅" : "❌"}
                                             </td>
                                         </tr>
                                     ))
@@ -511,7 +550,10 @@ const Sms_Table = ({ refresh }) => {
             )}
 
             {selectedSms && (
-                <SmsModal sms={selectedSms} onClose={() => setSelectedSms(null)} />
+                <SmsModal
+                    sms={selectedSms}
+                    onClose={() => setSelectedSms(null)}
+                />
             )}
         </div>
     );

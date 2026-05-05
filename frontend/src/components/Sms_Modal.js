@@ -53,7 +53,14 @@ const Sms_Modal = ({ sms, onClose }) => {
                 onClick={(e) => e.stopPropagation()}
             >
                 <button
-                    onClick={onClose}
+                    onClick={(e) => {
+                        e.stopPropagation();
+                        if (typeof onClose === "function") {
+                            onClose();
+                        } else {
+                            console.error("onClose is not a function");
+                        }
+                    }}
                     style={{
                         position: "absolute",
                         top: "15px",
@@ -106,7 +113,7 @@ const Sms_Modal = ({ sms, onClose }) => {
                             marginBottom: "40px",
                         }}
                     >
-                        {sms?.status === "sent" || sms?.status === "delivered" ? (
+                        {sms?.smsSent === 1 ? (
                             <>
                                 This is to acknowledge that your ward <strong>{sms?.name}</strong>
                                 (Roll No: <strong>{sms?.rollNo}</strong>) with attendance

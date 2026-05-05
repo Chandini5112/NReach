@@ -25,116 +25,174 @@ const customTranslations = {
     },
 };
 
-function applyCustomReplacements(text, lang) {
-    if (!text || !customTranslations[lang]) return text;
-    let result = text;
-    for (const [key, value] of Object.entries(customTranslations[lang])) {
-        const regex = new RegExp(`\\b${key}\\b`, "g");
-        result = result.replace(regex, value);
-    }
-    return result;
-}
-
-async function translateMessageWithMyMemory(text, targetLang) {
-    if (!text) return "";
-    if (targetLang === "en") return text;
-
-
-    const langMap = { en: "en", hi: "hi", te: "te", ta: "ta" };
-    const langCode = langMap[targetLang.slice(0, 2)] || "en";
-
-
-    try {
-
-        const response = await axios.get(
-            `https://api.mymemory.translated.net/get?q=${encodeURIComponent(
-                text
-            )}&langpair=en|${langCode}`
-        );
-
-        let translated = response.data.responseData.translatedText;
-
-        return translated;
-    } catch (err) {
-        console.error("Translation error:", err);
-        return text;
-    }
-}
-
 const Parent_Acknowledgement_Receipt = () => {
     const { smsId } = useParams();
     const [status, setStatus] = useState("Processing acknowledgment...");
     const [smsData, setSmsData] = useState(null);
     const [loading, setLoading] = useState(true);
-    const [translatedMessage, setTranslatedMessage] = useState("");
-    const [translatedName, setTranslatedName] = useState("");
-
-
     const { t } = useTranslation();
-    const messageRef = useRef();
     const receiptRef = useRef();
     const currentLang = i18n.language;
+    
+    const formatDate = (date) => {
+        if (!date) return "N/A";
 
+        return new Date(date).toLocaleString("en-IN", {
+            day: "2-digit",
+            month: "short",
+            year: "numeric",
+        });
+    };
+    useEffect(() => {
+        setStatus(t("ackRecorded"));
+    }, [i18n.language]);
     useEffect(() => {
         const fetchData = async () => {
             try {
                 setLoading(true);
-
-                const ackRes = await axios.put(
-                    `https://nreach-data.onrender.com/api/sms/ack/${smsId}`
-                );
-                setStatus(
-                    ackRes.data.message.includes("Acknowledgment")
-                        ? t("ackRecorded")
-                        : ackRes.data.message
-                );
-
-                const recordRes = await axios.get(
-                    `https://nreach-data.onrender.com/api/sms/record/${smsId}`
-                );
+                const [ackRes, recordRes] = await Promise.all([
+                    axios.put(`http://localhost:5000/api/sms/ack/${smsId}`),
+                    axios.get(`http://localhost:5000/api/sms/record/${smsId}`)
+                ]);
+                setStatus(t("ackRecorded"));
 
                 if (recordRes.data.success) {
-                    setSmsData(recordRes.data.data);
-
-                    const translated = await translateMessageWithMyMemory(
-                        recordRes.data.data.message,
-                        currentLang
-                    );
-                    setTranslatedMessage(applyCustomReplacements(translated, currentLang));
-
-                    const translatedNm = await translateMessageWithMyMemory(recordRes.data.data.name, currentLang);
-                    setTranslatedName(translatedNm);
-                    const normalizedName = Array.isArray(translatedNm)
-                        ? translatedNm.join("")
-                        : translatedNm?.toString().trim();
-
-                    setTranslatedName(normalizedName);
-
+                    const data = recordRes.data.data;
+                    setSmsData(data);
                 }
-
+                console.log("SMS DATA:", recordRes.data);
                 const event = new CustomEvent("smsAcknowledged", { detail: smsId });
                 window.dispatchEvent(event);
-            } catch (err) {
+                } catch (err) {
                 console.error("Error in Ack component:", err);
-                setStatus("❌ " + t("errorProcessingAck"));
+                setStatus(
+                    err?.response?.data?.message ||
+                    err.message ||
+                    "Error processing acknowledgment"
+                );
             } finally {
                 setLoading(false);
             }
         };
-
         fetchData();
-    }, [smsId, t, currentLang]);
+    }, [smsId]);
+    
+    const numberToTeluguWords = (num) => {
+    const ones = ["", "ఒకటి", "రెండు", "మూడు", "నాలుగు", "ఐదు", "ఆరు", "ఏడు", "ఎనిమిది", "తొమ్మిది"];
+    const tens = ["", "", "ఇరవై", "ముప్పై", "నలభై", "యాభై", "అరవై", "డెబ్బై", "ఎనభై", "తొంభై"];
 
-    const handleDownloadPDF = () => {
+    if (num < 10) return ones[num];
+    if (num < 20) return "పది " + ones[num - 10];
+    if (num < 100) {
+        return tens[Math.floor(num / 10)] + " " + ones[num % 10];
+    }
+
+    return num;
+};
+
+const transliterationCache = {};
+
+const transliterateToTelugu = async (text) => {
+    if (transliterationCache[text]) {
+        return transliterationCache[text];
+    }
+
+    try {
+        const res = await fetch(
+            `https://inputtools.google.com/request?text=${encodeURIComponent(text)}&itc=te-t-i0-und&num=1`
+        );
+
+        const data = await res.json();
+
+        if (data[0] === "SUCCESS") {
+            const result = data[1][0][1][0];
+            transliterationCache[text] = result;
+            return result;
+        }
+
+        return text; // fallback
+    } catch (err) {
+        console.error("Transliteration error:", err);
+        return text;
+    }
+};
+
+const formatRollTelugu = (roll) => {
+    return roll
+        .split("")
+        .map(ch => {
+            if (!isNaN(ch)) return numberToTeluguWords(Number(ch));
+            return ch.toLowerCase(); // soften pronunciation
+        })
+        .join(" ");
+};
+
+
+const buildMessageSpeech = async (smsData, lang) => {
+    if (!smsData) return "";
+
+    if (lang === "te") {
+        const rawName = smsData.name;
+
+        const nameTelugu = await transliterateToTelugu(rawName);
+        const attendanceTelugu = numberToTeluguWords(Number(smsData.attendance));
+        const rollTelugu = formatRollTelugu(smsData.rollNo);
+        console.log("Telugu Name:", nameTelugu);
+        return `
+            ప్రియమైన తల్లిదండ్రులకు...
+            మీ వార్డు ${nameTelugu}...
+            రోల్ నంబర్ ${rollTelugu}...
+
+            హాజరు ${attendanceTelugu} శాతం మాత్రమే ఉంది...
+
+            దయచేసి అవసరమైన హాజరు కొనసాగించండి.
+            `;
+    }
+
+    return i18n.t("messageTemplate", {
+        name: smsData.name,
+        roll: smsData.rollNo,
+        attendance: smsData.attendance,
+    });
+};
+const [speechMessage, setSpeechMessage] = useState("");
+const cacheRef = useRef({});
+useEffect(() => {
+    const prepareSpeech = async () => {
+        const cacheKey = `${smsData?.id}_${i18n.language}`;
+
+        if (cacheRef.current[cacheKey]) {
+            setSpeechMessage(cacheRef.current[cacheKey]);
+            return;
+        }
+
+        const msg = await buildMessageSpeech(smsData, i18n.language);
+        cacheRef.current[cacheKey] = msg;
+        setSpeechMessage(msg);
+    };
+
+    if (smsData) {
+        prepareSpeech();
+    }
+}, [smsData, i18n.language]);
+
+    const handleDownloadPDF = async () => {
         const element = receiptRef.current;
-        const opt = {
-            margin: 0.5,
-            filename: `acknowledgment_${smsId}.pdf`,
-            image: { type: "jpeg", quality: 0.98 },
-            html2canvas: { scale: 2 },
-            jsPDF: { unit: "in", format: "a4", orientation: "portrait" },
-        };
-        html2pdf().set(opt).from(element).save();
+        const btn = document.querySelector(".no-print");
+        if (btn) btn.style.display = "none";
+        try {
+            const opt = {
+                margin: 0.5,
+                filename: `acknowledgment_${smsId}.pdf`,
+                image: { type: "jpeg", quality: 0.98 },
+                html2canvas: { scale: 2 },
+                jsPDF: { unit: "in", format: "a4", orientation: "portrait" },
+            };
+            await html2pdf().set(opt).from(element).save();
+        } catch (err) {
+            console.error("PDF Error:", err);
+        }
+        if (btn) btn.style.display = "block"; // ✅ restore
     };
 
     if (loading) {
@@ -170,6 +228,7 @@ const Parent_Acknowledgement_Receipt = () => {
             </div>
         );
     }
+    
 
     return (
         <div
@@ -189,7 +248,7 @@ const Parent_Acknowledgement_Receipt = () => {
                     marginBottom: "10px",
                 }}
             >
-                <VoiceAgent targetRef={messageRef} />
+                <VoiceAgent message={speechMessage || "Loading..."} />
                 <select
                     onChange={(e) => i18n.changeLanguage(e.target.value)}
                     value={i18n.language}
@@ -283,7 +342,7 @@ const Parent_Acknowledgement_Receipt = () => {
                             }}
                         >
                             <div>
-                                <strong>{t("name")}:</strong> {translatedName}
+                                <strong>{t("name")}:</strong> {smsData.name}
                             </div>
                             <div>
                                 <strong>{t("rollNumber")}:</strong> {smsData.rollNo}
@@ -335,12 +394,11 @@ const Parent_Acknowledgement_Receipt = () => {
                                 }}
                             >
                                 <strong>{t("attendancePeriod")}:</strong>{" "}
-                                {smsData.fromDate} {t("to")} {smsData.toDate}
+                                {formatDate(smsData.fromDate)} {t("to")} {formatDate(smsData.toDate)}
                             </div>
                         )}
 
                         <div
-                            ref={messageRef}
                             style={{
                                 marginTop: "1.5rem",
                                 padding: "1rem",
@@ -357,7 +415,11 @@ const Parent_Acknowledgement_Receipt = () => {
                                     whiteSpace: "pre-wrap",
                                 }}
                             >
-                                {translatedMessage}
+                                {t("messageTemplate", {
+                                    name: smsData.name,
+                                    roll: smsData.rollNo,
+                                    attendance: smsData.attendance,
+                                })}
                             </p>
                         </div>
 
@@ -382,6 +444,7 @@ const Parent_Acknowledgement_Receipt = () => {
                             }}
                             onMouseOver={(e) => (e.currentTarget.style.background = "#2563EB")}
                             onMouseOut={(e) => (e.currentTarget.style.background = "#3B82F6")}
+                            className = "no-print"
                         >
                             📥 {t("downloadAckReceipt")}
                         </button>
